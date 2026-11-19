@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>lucid</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="left">
+        <span class="mark">lucid</span>
+        <button id="workspace" class="ghost" title="change workspace"></button>
+        <span id="version" class="dim"></span>
+      </div>
+      <div class="right">
+        <span id="status" class="dot idle" title="idle"></span>
+        <select id="sessions" title="session"></select>
+        <select id="models" title="model"></select>
+        <button id="new" class="ghost" title="new session">+</button>
+      </div>
+    </header>
+
+    <main id="transcript"></main>
+
+    <div id="permissions" hidden></div>
+
+    <footer>
+      <textarea id="input" rows="1" placeholder="say something — enter sends, shift+enter breaks the line"></textarea>
+      <div class="controls">
+        <label class="check" title="one round per input, you release the next">
+          <input type="checkbox" id="stop" checked />
+          stop after each round
+        </label>
+        <label class="check" title="hide the model's own remarks about the step-limit reminder">
+          <input type="checkbox" id="noise" checked />
+          hide step-limit noise
+        </label>
+        <span class="spacer"></span>
+        <button id="next" class="ghost" hidden title="run one more round">▶ next round</button>
+        <button id="send">send</button>
+        <button id="abort" class="danger" hidden>stop</button>
+      </div>
+    </footer>
+
+    <div id="toast" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "lucid",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Step-through web UI for opencode v2: one round of thinking and tools per click.",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
