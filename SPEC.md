@@ -82,7 +82,9 @@ own credential, generates it per run, and never has to parse stdout or `service.
   words in the context. Measured: the model continues its own work; with a partial row
   left in place it instead decided the user's message had been "cut off".
 - A round that ended by itself (`execution.succeeded`, the model stopped calling tools)
-  has nothing to resume, and the release is a synthetic `continue`.
+  has nothing to resume: `POST /api/next` answers `{released:false}` and the ui hides the
+  button. No `continue` nudge is ever sent — it would sit in the context as a word the
+  model reasons about instead of continuing, which is the artifact this design removes.
 - A second call fast enough to finish before the interrupt lands (~<1s) runs as an
   ordinary turn; lucid logs `hold missed` and the round is simply two calls.
 - Cost: one model call per click, plus the aborted call up to the interrupt.

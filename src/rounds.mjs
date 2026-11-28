@@ -16,16 +16,17 @@ export function shouldHold(stepIndex) {
   return Number.isFinite(stepIndex) && stepIndex >= HOLD_AT_STEP;
 }
 
-// Releasing the next round:
-// - the round was cut (lucid held it, or the user pressed stop) -> an empty synthetic
-//   input. opencode resumes the interrupted step: measured, the model picks the work up
-//   with no added words in its context.
-// - the round ended by itself (the model stopped) -> there is nothing to resume, so a
-//   plain "continue" is the only thing that makes it take another look.
+// Releasing the next round is an empty synthetic input, and nothing else. opencode
+// resumes the interrupted step with it: measured, the model picks the work up with no
+// added words in its context.
+//
+// Nothing to release when the round was not cut. A round that ended by itself (the model
+// stopped calling tools) has no interrupted step to resume, so the only input that would
+// move it is a nudge - and a nudge is a word the model then reasons about ("The user says
+// 'continue'..." in place of continuing). That word is what the cut exists to avoid, so
+// there is no release at all: the user speaks, or nothing happens.
 export function releaseInput({ interrupted }) {
-  return interrupted
-    ? { text: "", description: "lucid: next round" }
-    : { text: "continue", description: "lucid: next round" };
+  return interrupted ? { text: "", description: "lucid: next round" } : null;
 }
 
 // A row lucid or the stop button cut: an assistant message that never finished.

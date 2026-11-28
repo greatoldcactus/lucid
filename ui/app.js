@@ -155,8 +155,10 @@ function renderChrome() {
   $("stop").checked = st.stopAfterRound;
   $("abort").hidden = !S.busy;
   $("send").hidden = S.busy;
-  $("next").hidden = S.busy || !S.state?.current;
-  $("next").textContent = st.resume ? "▶ resume" : "▶ next round";
+  // Only a cut round can be released: an empty input resumes it. A round the model ended
+  // by itself has nothing to resume, and the button would have to put words in its mouth.
+  $("next").hidden = S.busy || !S.state?.current || !st.resume;
+  $("next").textContent = "▶ resume";
   renderPermissions();
 }
 
@@ -509,7 +511,13 @@ function send() {
 function wire() {
   $("send").onclick = send;
   $("abort").onclick = () => api("/api/stop", {}).then(() => scheduleRows(150)).catch((e) => toast(e.message));
-  $("next").onclick = () => api("/api/next", {}).then(() => scheduleRows(150)).catch((e) => toast(e.message));
+  $("next").onclick = () =>
+    api("/api/next", {})
+      .then((r) => {
+        if (r && r.released === false) toast(r.reason || "nothing to resume");
+        scheduleRows(150);
+      })
+      .catch((e) => toast(e.message));
 
   $("input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {

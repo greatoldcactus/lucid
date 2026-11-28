@@ -131,12 +131,13 @@ export class Lucid {
         break;
       }
       case "session.execution.succeeded":
+        // The model stopped by itself: the round is over and nothing can be released, so
+        // auto mode ends here too.
         if (sid) {
           this.busy.set(sid, false);
           this.resume.delete(sid);
           this.holding.delete(sid);
         }
-        this.maybeAutoContinue(sid);
         break;
       case "session.execution.interrupted":
         if (!sid) break;
@@ -206,11 +207,15 @@ export class Lucid {
     await this.maybeAutoContinue(sid);
   }
 
-  // The one place that decides what an input that continues a task looks like.
+  // The one place that decides what an input that continues a task looks like. Returns
+  // false when there is nothing to resume, which is the honest answer for a round the
+  // model ended itself: no words are put in its mouth.
   async release(sid) {
+    const input = releaseInput({ interrupted: this.resume.has(sid) });
+    if (!input) return false;
     if (this.busy.get(sid)) throw new Error("a round is still settling");
-    const { text, description } = releaseInput({ interrupted: this.resume.has(sid) });
-    await this.oc.synthetic(sid, text, description);
+    await this.oc.synthetic(sid, input.text, input.description);
+    return true;
   }
 
   broadcast(payload) {
@@ -333,9 +338,10 @@ export class Lucid {
 
   async next() {
     const sid = this.current;
-    if (!sid) return;
+    if (!sid) return { released: false, reason: "no session" };
+    if (!this.resume.has(sid)) return { released: false, reason: "nothing to resume: the round ended by itself" };
     this.rounds.set(sid, (this.rounds.get(sid) || 0) + 1);
-    await this.release(sid);
+    return { released: await this.release(sid) };
   }
 
   async stop() {
@@ -438,8 +444,7 @@ export class Lucid {
         return this.send(res, 200, await this.state());
       }
       case "POST /api/next": {
-        await this.next();
-        return this.send(res, 200, { ok: true });
+        return this.send(res, 200, await this.next());
       }
       case "POST /api/stop": {
         await this.stop();

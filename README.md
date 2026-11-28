@@ -11,8 +11,8 @@ Sibling of `cute-pets`, far smaller scope: no slash commands, no sharing, no the
 
 - **One model call per click.** The agent thinks, calls tools, and its call ends there.
   Lucid cuts the *next* call the moment it starts, so nothing else is added to the
-  context. `▶ next round` / `▶ resume` releases the following call as a synthetic input —
-  no fake user message appears.
+  context. `▶ resume` releases the following call as an empty synthetic input — no fake
+  user message appears, and no word of instruction either.
 - **No cap, nothing injected.** opencode prepends a `CRITICAL - MAXIMUM STEPS REACHED …
   Respond with text only … this constraint overrides ALL other instructions` message to
   every call that reaches `agent.steps`. A cap therefore changes what the model *thinks*,
@@ -24,7 +24,8 @@ Sibling of `cute-pets`, far smaller scope: no slash commands, no sharing, no the
   the user's message had been "cut off".
 - **Stop after each round** is a checkbox. On (default): you drive. Off: after each held
   round lucid asks the model a transient `MORE`/`STOP` question through the session
-  context and releases the next call while the answer is `MORE`, up to 12 rounds.
+  context and releases the next call while the answer is `MORE`, up to 12 rounds. It
+  never starts a round the model has finished: an ended round cannot be resumed.
 - **Stop** interrupts a running call. Tools already called keep their results; the empty
   aborted row is shown as a thin `cut` marker.
 - **Cut here** drops a row and everything after it (`revert/stage` + `commit`,
@@ -72,8 +73,9 @@ tool results are already settled, because opencode only starts the next step onc
 are. The call it cut is reverted away (`revert/stage` + `commit`, `files:false`), and the
 round ends. Releasing the next round is an empty synthetic input: the interrupted
 execution resumes where it stopped, with no added words. If the round ended by itself —
-the model stopped calling tools — there is nothing to resume, and the release is a plain
-`continue` instead.
+the model stopped calling tools — there is nothing to resume, so the button is not offered
+at all. A `continue` nudge would be a word the model then reasons about ("The user says
+'continue'…") instead of simply continuing, which is the whole thing the cut avoids.
 
 A round where the model finishes before the interrupt lands (very fast second call, well
 under a second) simply runs as a normal turn; lucid logs `hold missed` and moves on.

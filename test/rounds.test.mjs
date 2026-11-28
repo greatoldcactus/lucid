@@ -10,9 +10,9 @@ test("a round is one model call: the second call is cut, never the first", () =>
   assert.equal(shouldHold(undefined), false);
 });
 
-test("an interrupted round is released with no words, a finished one with continue", () => {
+test("only a cut round can be released, and it is released with no words", () => {
   assert.deepEqual(releaseInput({ interrupted: true }), { text: "", description: "lucid: next round" });
-  assert.deepEqual(releaseInput({ interrupted: false }), { text: "continue", description: "lucid: next round" });
+  assert.equal(releaseInput({ interrupted: false }), null);
 });
 
 test("a cut row is the aborted assistant message, not the tool row before it", () => {
