@@ -35,6 +35,7 @@ export class Lucid {
     this.steps = new Map();
     this.holding = new Map();
     this.resume = new Set();
+    this.gone = new Set();
     this.autoPending = new Set();
     this.version = null;
     this.starting = null;
@@ -65,6 +66,7 @@ export class Lucid {
       this.oc = new OpenCode(this.server, this.log);
       this.current = null;
       this.rounds.clear();
+      this.gone.clear();
     })();
     try {
       return await this.starting;
@@ -265,9 +267,25 @@ export class Lucid {
     try {
       return await this.oc.messages(sid);
     } catch (err) {
-      this.log(`rows: ${err.message}`);
+      // A session id can outlive the session itself: an edit deletes the session it
+      // branched from, and a restarted opencode loses everything it had. Forget the id
+      // the first time it answers 404 instead of asking for it on every poll.
+      if (err.status === 404) this.forget(sid);
+      else this.log(`rows: ${err.message}`);
       return [];
     }
+  }
+
+  forget(sid) {
+    if (this.gone.has(sid)) return;
+    this.gone.add(sid);
+    this.log(`session ${sid} is gone; forgetting it`);
+    if (this.current === sid) this.current = null;
+    this.resume.delete(sid);
+    this.steps.delete(sid);
+    this.busy.delete(sid);
+    this.holding.delete(sid);
+    this.rounds.delete(sid);
   }
 
   async pending() {
@@ -283,6 +301,7 @@ export class Lucid {
     const sessions = await this.oc.sessions().catch(() => []);
     const mine = sessions
       .filter((s) => !s.location?.directory || s.location.directory === this.prefs.workspace)
+      .filter((s) => !this.gone.has(s.id))
       .map((s) => ({
         id: s.id,
         title: s.title || "untitled",
