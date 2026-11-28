@@ -444,6 +444,10 @@ export class Lucid {
       case "GET /api/rows": {
         const sid = url.searchParams.get("session") || this.current;
         const rows = await this.rows(sid);
+        // Say so instead of answering with an empty transcript: the browser holding a
+        // dead id (an edit deletes the session it branched from) reloads and picks a live
+        // one, rather than showing nothing until the next session event.
+        if (sid && this.gone.has(sid)) return this.send(res, 404, { error: "session gone" });
         return this.send(res, 200, { rows, busy: this.busy.get(sid) ?? isBusy(rows) });
       }
       case "POST /api/workspace": {

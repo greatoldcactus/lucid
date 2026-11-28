@@ -92,7 +92,15 @@ async function loadState() {
 
 async function loadRows() {
   if (!S.state?.current) return;
-  const data = await api(`/api/rows?session=${encodeURIComponent(S.state.current)}`);
+  let data;
+  try {
+    data = await api(`/api/rows?session=${encodeURIComponent(S.state.current)}`);
+  } catch {
+    // This session is gone (an edit deletes the one it branched from): reload the state,
+    // which picks a live session instead of polling a dead id forever.
+    scheduleState(0);
+    return;
+  }
   S.rows = data.rows || [];
   S.busy = Boolean(data.busy);
   renderTranscript();
