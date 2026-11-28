@@ -14,7 +14,6 @@ const S = {
   busy: false,
   editing: null,
   atBottom: true,
-  hideNoise: true,
   rowsTimer: null,
   stateTimer: null,
 };
@@ -37,18 +36,6 @@ function md(text) {
         .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     })
     .join("");
-}
-
-// The step cap arrives as an injected reminder, and models like to talk about it.
-// Drop only short paragraphs that mention it; real content survives.
-const NOISE = /(CRITICAL[^\n]{0,80}(step|steps)|maximum (step|steps)|max steps|step (limit|allowance|budget))/i;
-
-function dropNoise(text) {
-  if (!S.hideNoise) return text;
-  const kept = String(text)
-    .split(/\n{2,}/)
-    .filter((para) => !(para.length < 320 && NOISE.test(para)));
-  return kept.join("\n\n").trim();
 }
 
 function shortJson(value, max = 400) {
@@ -169,6 +156,7 @@ function renderChrome() {
   $("abort").hidden = !S.busy;
   $("send").hidden = S.busy;
   $("next").hidden = S.busy || !S.state?.current;
+  $("next").textContent = st.resume ? "▶ resume" : "▶ next round";
   renderPermissions();
 }
 
@@ -227,7 +215,14 @@ function actionsFor(row, extra) {
 function editorFor(initial, onSave) {
   const box = el("div", "editor");
   const area = el("textarea");
-  area.value = initial;
+  area.value = S.editing?.draft ?? initial;
+  // The transcript is rebuilt on every event and every 15s poll. Whatever has been typed
+  // belongs to S.editing, not to the row, or a poll would throw it away mid-sentence.
+  area.oninput = () => {
+    if (!S.editing) return;
+    S.editing.draft = area.value;
+    S.editing.caret = area.selectionStart;
+  };
   const bar = el("div", "bar");
   const save = el("button", null, "save (rewrites history)");
   save.onclick = () => onSave(area.value);
@@ -299,6 +294,23 @@ function rowNode(row) {
   }
 
   if (type === "assistant") {
+    // A held round: lucid stopped this call the moment it started. Its tool predecessors
+    // are complete; what is left here is the first tokens of the next thought.
+    if (row.error?.type === "aborted") {
+      const partial = (row.content || []).map((item) => item.text || "").join("").trim();
+      const thin = el("div", "thin interrupted");
+      thin.append(el("span", "tag", "cut"));
+      thin.append(
+        el("span", null, partial ? `held after one call · ${partial.length} chars of the next thought` : "held after one call"),
+      );
+      if (partial) {
+        const fold = el("details", "reasoning");
+        fold.append(el("summary", null, "first tokens"));
+        fold.append(el("pre", "reasoning-text", partial));
+        thin.append(fold);
+      }
+      return thin;
+    }
     const wrap = el("div", "row assistant");
     const meta = el("div", "meta");
     meta.append(el("span", null, row.agent || "assistant"));
@@ -329,7 +341,7 @@ function rowNode(row) {
             render();
           };
           summary.title = "alt+click to edit";
-          box.append(summary, el("pre", "reasoning-text", dropNoise(item.text || "")));
+          box.append(summary, el("pre", "reasoning-text", item.text || ""));
         }
         wrap.append(box);
         continue;
@@ -340,7 +352,7 @@ function rowNode(row) {
           wrap.append(editorFor(item.text || "", (value) => saveEdit(row, "assistantText", index, value)));
         } else {
           const block = el("div", "text item");
-          block.innerHTML = md(dropNoise(item.text || ""));
+          block.innerHTML = md(item.text || "");
           const edit = el("button", "ghost", "✎");
           edit.title = "edit this text (rewrites history)";
           edit.onclick = () => {
@@ -418,6 +430,9 @@ function rowNode(row) {
 }
 
 function renderTranscript() {
+  // An open editor owns its DOM: rebuilding would drop the draft and the caret. Rows keep
+  // arriving in S.rows, so one render after save or cancel catches up.
+  if (S.editing && $("transcript").querySelector(".editor")) return;
   const main = $("transcript");
   const nearBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 120;
   main.innerHTML = "";
@@ -425,6 +440,12 @@ function renderTranscript() {
   for (const row of S.rows) {
     if (row.type === "assistant") lastAssistant = row;
     main.append(rowNode(row));
+  }
+  if (!S.busy && S.state?.resume) {
+    const thin = el("div", "thin interrupted");
+    thin.append(el("span", "tag", "held"));
+    thin.append(el("span", null, "one call done · resume to release the next"));
+    main.append(thin);
   }
   if (S.busy) {
     const typing = el("div", "thin");
@@ -486,15 +507,6 @@ function send() {
 }
 
 function wire() {
-  const noise = $("noise");
-  if (noise) {
-    noise.checked = S.hideNoise;
-    noise.onchange = (event) => {
-      S.hideNoise = event.target.checked;
-      renderTranscript();
-    };
-  }
-
   $("send").onclick = send;
   $("abort").onclick = () => api("/api/stop", {}).then(() => scheduleRows(150)).catch((e) => toast(e.message));
   $("next").onclick = () => api("/api/next", {}).then(() => scheduleRows(150)).catch((e) => toast(e.message));

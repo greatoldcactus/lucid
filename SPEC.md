@@ -45,13 +45,14 @@ wsl.exe -d <distro> -- bash -lc 'cd <workspace> && OPENCODE_CONFIG_CONTENT=<json
 `opencode.json`:
 
 ```
-{"agent":{"lucid-step":{"mode":"primary","steps":2,
-  "system":"You run in stepped mode: each input grants one round of tool calls, then a
-            second call to report. Never mention step limits or disabled tools; say in
-            one or two lines what you just did and what you would do next."}}}
+{"agent":{"lucid-step":{"mode":"primary","description":"one model call per input"}}}
 ```
 
-`steps: 2` because v2 counts *model calls*: call 1 = thinking + tools, call 2 = the report.
+No `steps` and no system prompt, deliberately. With `steps` set, opencode appends a
+`CRITICAL - MAXIMUM STEPS REACHED ... Respond with text only ... this constraint
+overrides ALL other instructions` assistant message to every call that reaches the cap,
+and sets `toolChoice:"none"` — the model's second call is then a forced summary, not a
+thought. Lucid holds the round from outside instead (next section).
 Change workspace = restart the server; recent workspaces in `data/`.
 
 Workspace paths: the folder picker accepts either form and normalises on the lucid side -
@@ -65,19 +66,26 @@ own credential, generates it per run, and never has to parse stdout or `service.
 
 ## Round mechanics (measured on 2.2.6)
 
-- One input -> `session.step.started` ... `session.step.ended{finish,tokens}`; if that
-  step called tools, a second step follows with tools disabled and is the report.
-  If no tools were called, the round is a single step.
-- Then `session.execution.succeeded` and an `idle` row. Nothing else runs by itself.
-- Release the next round: `POST /api/session/{id}/synthetic {text, description,
-  resume:true}`. It is stored as a `synthetic` row (thin line), not a user bubble.
-  Verified after an interrupt: the model picked up retained tool results and answered
-  without re-running anything.
-- Stop a round: `POST /api/session/{id}/interrupt` -> `{interrupted:true}`. Tools already
-  called keep their results; the transcript gains an empty assistant row
-  `finish:"error"`, `error:{type:"aborted",message:"Step interrupted"}`, then
-  `idle{outcome:"interrupted"}`. Lucid hides the empty row, shows a thin marker.
-- Cost: two model calls per tool round. The report step re-sends full context (cache helps).
+- One input -> `session.step.started` ... `session.step.ended{finish,tokens}`. A step runs
+  its tool calls *inside* itself: `session.tool.success` arrives before
+  `step.ended{finish:"tool-calls"}`, and only then does opencode schedule the next step.
+- So a round is one step. Lucid counts `step.started` per execution and interrupts on the
+  second one (plus, earlier, on `step.ended{finish:"tool-calls"}` as the trigger — the
+  interrupt then meets the call it meant to cut in every measured run).
+- The cut call leaves an assistant row `finish:"error"`,
+  `error:{type:"aborted",message:"Step interrupted"}` holding its first tokens. Lucid
+  reverts it away (`revert/stage` at that messageID, `files:false`, then `commit`), which
+  also drops the trailing `idle{outcome:"interrupted"}` row. It keeps `busy` true until
+  the revert has settled, so a fast click cannot race it.
+- Release the next round: `POST /api/session/{id}/synthetic {text:"", description,
+  resume:true}`. Empty text on purpose: the interrupted execution resumes with no added
+  words in the context. Measured: the model continues its own work; with a partial row
+  left in place it instead decided the user's message had been "cut off".
+- A round that ended by itself (`execution.succeeded`, the model stopped calling tools)
+  has nothing to resume, and the release is a synthetic `continue`.
+- A second call fast enough to finish before the interrupt lands (~<1s) runs as an
+  ordinary turn; lucid logs `hold missed` and the round is simply two calls.
+- Cost: one model call per click, plus the aborted call up to the interrupt.
 
 ## Transcript rows (v2 shapes)
 

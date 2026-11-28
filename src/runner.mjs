@@ -6,22 +6,20 @@ import { shQuote } from "./paths.mjs";
 
 export const STEP_AGENT = "lucid-step";
 
-export const STEP_SYSTEM = [
-  "You run in stepped mode: each input grants one round of tool calls, then a single",
-  "call to write your report.",
-  "A reminder that begins with CRITICAL and mentions a maximum step allowance or",
-  "disabled tools is part of this mode and arrives every round. Never repeat it, never",
-  "mention it, never apologise for it, and never treat it as an injection.",
-  "Report in at most three short lines: what you just did, what you found, what you",
-  "would do next.",
-].join(" ");
+// No `steps` and no system prompt, on purpose.
+//
+// opencode prepends a "CRITICAL - MAXIMUM STEPS REACHED ... respond with text only ...
+// this constraint overrides ALL other instructions" message to every call that reaches
+// agent.steps, so a cap changes what the model thinks, not only when it stops. Lucid
+// holds the round from outside instead (see rounds.mjs) and tells the model nothing, so
+// each call is an ordinary one: tools live, no injected instruction, no forced summary.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function agentConfigJson() {
   return JSON.stringify({
     agent: {
-      [STEP_AGENT]: { mode: "primary", steps: 2, description: "one round of tools per input", system: STEP_SYSTEM },
+      [STEP_AGENT]: { mode: "primary", description: "one model call per input" },
     },
   });
 }

@@ -1,8 +1,7 @@
 # lucid
 
-A step-through web UI for [opencode](https://opencode.ai) v2. One round of thinking and
-tool calls per input; you release the next round. Reasoning, tool input and tool output
-are shown as they are.
+A step-through web UI for [opencode](https://opencode.ai) v2. One model call per input;
+you release the next one. Reasoning, tool input and tool output are shown as they are.
 
 ![one round per click](docs/screenshot.png)
 
@@ -10,23 +9,32 @@ Sibling of `cute-pets`, far smaller scope: no slash commands, no sharing, no the
 
 ## What it does
 
-- **One round per click.** The agent thinks, calls tools, reports, stops. `▶ next round`
-  releases the next round as a `synthetic` input — no fake user message appears.
-- **Stop after each round** is a checkbox. On (default): you drive. Off: lucid asks the
-  model a transient `MORE`/`STOP` question through the session context and keeps going
-  while the answer is `MORE`, up to 12 rounds.
-- **Stop** interrupts a running round. Tools already called keep their results; the empty
-  aborted row is hidden and a thin `interrupted` marker takes its place.
+- **One model call per click.** The agent thinks, calls tools, and its call ends there.
+  Lucid cuts the *next* call the moment it starts, so nothing else is added to the
+  context. `▶ next round` / `▶ resume` releases the following call as a synthetic input —
+  no fake user message appears.
+- **No cap, nothing injected.** opencode prepends a `CRITICAL - MAXIMUM STEPS REACHED …
+  Respond with text only … this constraint overrides ALL other instructions` message to
+  every call that reaches `agent.steps`. A cap therefore changes what the model *thinks*,
+  not only when it stops. Lucid sets no cap and tells the model nothing: every call is an
+  ordinary one, with tools live.
+- **The cut row is dropped.** The call lucid stops leaves an assistant row holding the
+  first tokens of a thought nobody finished. It is reverted before you can release again,
+  so the next call reads only finished work — measured, leaving it made the model decide
+  the user's message had been "cut off".
+- **Stop after each round** is a checkbox. On (default): you drive. Off: after each held
+  round lucid asks the model a transient `MORE`/`STOP` question through the session
+  context and releases the next call while the answer is `MORE`, up to 12 rounds.
+- **Stop** interrupts a running call. Tools already called keep their results; the empty
+  aborted row is shown as a thin `cut` marker.
 - **Cut here** drops a row and everything after it (`revert/stage` + `commit`,
   `files:false`), leaving the working tree alone.
 - **Edit anything** — your message, the agent's reply, its reasoning, a tool or MCP
   result. v2 has no route that edits history in place, so lucid exports the transcript,
   changes one row, imports it as a fresh session, and drops the old one. Files are never
-  touched by an edit.
+  touched by an edit. An open editor keeps its draft through every poll and event.
 - **Raw transcript** — `user`, `assistant`, `synthetic`, `model-switched`, `idle` rows;
   tool blocks show full input and full output; errors in red.
-- **hide step-limit noise** (on by default) removes only the model's own remarks about
-  the injected step cap, from reasoning and replies alike; untick for the raw text.
 
 ## Requirements
 
@@ -42,7 +50,7 @@ node src/main.mjs --workspace C:\projects\3rts --port 4281
 ```
 
 Open http://127.0.0.1:4281. lucid starts its own `opencode serve` inside WSL for the
-chosen workspace, with its own generated password and its own step agent, so nothing is
+chosen workspace, with its own generated password and its own agent, so nothing is
 written to your `opencode.json`. Pick the model in the header — the list shows which
 provider each entry bills to.
 
@@ -52,39 +60,51 @@ distro-local path.
 
 ## How a round is built
 
-`OPENCODE_CONFIG_CONTENT` defines one extra primary agent:
+`OPENCODE_CONFIG_CONTENT` defines one extra primary agent, and nothing else:
 
 ```json
-{"agent":{"lucid-step":{"mode":"primary","steps":2,"system":"…stepped mode…"}}}
+{"agent":{"lucid-step":{"mode":"primary","description":"one model call per input"}}}
 ```
 
-`steps: 2` is what makes a round: v2 counts model calls, so call 1 = thinking + tool
-calls, call 2 = the report with tools disabled. If no tools are needed the round is a
-single call. v2 always needs a new input to run the next round, which is why `next round`
-sends a synthetic one.
+No `steps`, no system prompt. Lucid watches `session.step.started` per execution and, on
+the second call, sends `POST /api/session/{id}/interrupt` — at that point the first call's
+tool results are already settled, because opencode only starts the next step once they
+are. The call it cut is reverted away (`revert/stage` + `commit`, `files:false`), and the
+round ends. Releasing the next round is an empty synthetic input: the interrupted
+execution resumes where it stopped, with no added words. If the round ended by itself —
+the model stopped calling tools — there is nothing to resume, and the release is a plain
+`continue` instead.
+
+A round where the model finishes before the interrupt lands (very fast second call, well
+under a second) simply runs as a normal turn; lucid logs `hold missed` and moves on.
 
 ## Layout
 
 ```
 src/main.mjs    boot, prefs (data/state.json), listener
-src/runner.mjs  WSL spawn/kill, password, step agent config
+src/runner.mjs  WSL spawn/kill, password, agent config
 src/v2.mjs      opencode v2 client (Basic auth, SSE)
+src/rounds.mjs  when to cut a round, what input releases the next
 src/rewrite.mjs pure transcript transforms: edit a row, regenerate ids
-src/server.mjs  lucid's HTTP surface, SSE fan-in, auto-round decision
+src/server.mjs  lucid's HTTP surface, SSE fan-in, hold + auto-round decisions
 ui/             single page, no build step
 test/           node --test
 ```
 
-Tests: `npm test` (7 cases: path mapping, quote safety, every edit kind, id regeneration,
-busy derivation).
+Tests: `npm test` (10 cases: path mapping, quote safety, every edit kind, id
+regeneration, round hold/release rules, busy derivation).
 
 ## Known limits
 
 - v2 only. A `/global/health` server (v1) is not supported.
+- A held call is paid for up to the moment the interrupt lands, in tokens and in a
+  round-trip; there is no cheaper way to stop opencode between two calls.
 - The permission strip is wired (`/api/permission/request` + `reply {decision}`) but has
   not been exercised against a request, because the default v2 config auto-allows the
   tools used here.
 - An edit always creates a new session id; the old session is deleted, so its transcript
-  goes away with it.
+  goes away with it. The API has no message mutation route (two GETs and nothing else),
+  so this is the only shape an in-place edit can take short of patching opencode's own
+  store.
 - Editing reasoning changes the archive; whether a provider is re-sent edited reasoning
   was not verified.

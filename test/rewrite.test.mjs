@@ -84,4 +84,5 @@ test("busy is derived from the last projected row", () => {
   assert.equal(isBusy([]), false);
   assert.equal(isBusy([{ type: "user" }]), true);
   assert.equal(isBusy([{ type: "user" }, { type: "idle" }]), false);
+  assert.equal(isBusy([{ type: "user" }, { type: "assistant", finish: "tool-calls" }]), false);
 });

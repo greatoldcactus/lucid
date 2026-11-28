@@ -51,7 +51,10 @@ export function editRow(transcript, { messageID, kind, index = 0, value }) {
   throw new Error(`unknown edit kind ${kind}`);
 }
 
+// A held round ends by interrupt, and its half-written row is reverted away, so a
+// transcript may legitimately end on an assistant row. Queued work is a trailing user or
+// synthetic input; anything else means nothing is running.
 export function isBusy(rows) {
   const last = rows[rows.length - 1];
-  return Boolean(last) && last.type !== "idle";
+  return Boolean(last) && (last.type === "user" || last.type === "synthetic");
 }

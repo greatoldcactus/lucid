@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Server, STEP_AGENT, killPort } from "./runner.mjs";
 import { OpenCode } from "./v2.mjs";
 import { editRow, regenerateIds, isBusy } from "./rewrite.mjs";
+import { shouldHold, releaseInput } from "./rounds.mjs";
 import { toWslPath, toWindowsPath, pickDistro } from "./paths.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,9 @@ export class Lucid {
     this.current = null;
     this.busy = new Map();
     this.rounds = new Map();
+    this.steps = new Map();
+    this.holding = new Map();
+    this.resume = new Set();
     this.autoPending = new Set();
     this.version = null;
     this.starting = null;
@@ -100,18 +104,113 @@ export class Lucid {
     const sid = data.sessionID;
     switch (ev?.type) {
       case "session.execution.started":
-        if (sid) this.busy.set(sid, true);
+        if (sid) {
+          this.busy.set(sid, true);
+          this.steps.set(sid, 0);
+          this.holding.delete(sid);
+        }
         break;
+      // The step's tools have already run when it ends with "tool-calls", so what comes
+      // next is the following thought: send the interrupt out before it is scheduled.
+      case "session.step.ended":
+        if (sid && data.finish === "tool-calls") this.hold(sid, null);
+        break;
+      // The aborted call names itself here, which is the row to revert if it got as far
+      // as writing anything.
+      case "session.step.failed":
+        if (sid && this.holding.has(sid) && !this.holding.get(sid) && data.assistantMessageID) {
+          this.holding.set(sid, data.assistantMessageID);
+        }
+        break;
+      // Backstop: an interrupt that arrives late still meets the call it meant to cut.
+      case "session.step.started": {
+        if (!sid) break;
+        const step = (this.steps.get(sid) || 0) + 1;
+        this.steps.set(sid, step);
+        if (shouldHold(step)) this.hold(sid, data.assistantMessageID);
+        break;
+      }
       case "session.execution.succeeded":
+        if (sid) {
+          this.busy.set(sid, false);
+          this.resume.delete(sid);
+          this.holding.delete(sid);
+        }
+        this.maybeAutoContinue(sid);
+        break;
       case "session.execution.interrupted":
+        if (!sid) break;
+        this.resume.add(sid);
+        // Our own cut reads as the end of the round. The session stays busy until the row
+        // it left is gone, so a fast click cannot race the revert below.
+        if (this.holding.has(sid)) {
+          const heldID = this.holding.get(sid);
+          this.holding.delete(sid);
+          this.finishHold(sid, heldID);
+        } else {
+          this.busy.set(sid, false);
+        }
+        break;
       case "session.execution.failed":
-        if (sid) this.busy.set(sid, false);
-        if (ev.type === "session.execution.succeeded") this.maybeAutoContinue(sid);
+        if (sid) {
+          this.busy.set(sid, false);
+          this.resume.delete(sid);
+        }
         break;
       default:
         break;
     }
     this.broadcast({ type: ev?.type, data, location: ev?.location });
+  }
+
+  // Interrupt the call that just started. Its tool predecessors are already settled, so
+  // nothing is lost; the assistant row it leaves behind holds the first tokens of the
+  // next thought, which the user can release again.
+  hold(sid, messageID) {
+    if (this.holding.has(sid)) return;
+    this.holding.set(sid, messageID || null);
+    this.oc
+      .interrupt(sid)
+      .then((res) => {
+        // A very fast second call can finish before the interrupt arrives; the round is
+        // then simply a whole turn and nothing was held.
+        if (res && res.interrupted === false) {
+          this.holding.delete(sid);
+          this.log(`hold missed on ${sid}: the round had already finished`);
+          return;
+        }
+        this.log(`round held on ${sid}${messageID ? ` (${messageID})` : ""}`);
+      })
+      .catch((err) => {
+        this.holding.delete(sid);
+        this.log(`hold failed: ${err.message}`);
+      });
+  }
+
+  // The cut call leaves an assistant row holding the first tokens of the next thought.
+  // That row is history, so on the next release the model reads its own fragment as
+  // content — measured: it concluded the user's message had been "cut off". Reverting the
+  // row leaves only the finished thought and its tool results; the interrupted execution
+  // survives that, so the next release still resumes exactly where work stopped.
+  async finishHold(sid, messageID) {
+    if (messageID) {
+      try {
+        await this.oc.stageRevert(sid, messageID, false);
+        await this.oc.commitRevert(sid);
+        this.log(`held row dropped (${messageID})`);
+      } catch (err) {
+        this.log(`could not drop the held row: ${err.message}`);
+      }
+    }
+    this.busy.set(sid, false);
+    await this.maybeAutoContinue(sid);
+  }
+
+  // The one place that decides what an input that continues a task looks like.
+  async release(sid) {
+    if (this.busy.get(sid)) throw new Error("a round is still settling");
+    const { text, description } = releaseInput({ interrupted: this.resume.has(sid) });
+    await this.oc.synthetic(sid, text, description);
   }
 
   broadcast(payload) {
@@ -146,7 +245,7 @@ export class Lucid {
       const word = /\b(MORE|STOP)\b/i.exec(answer)?.[1]?.toUpperCase() || "STOP";
       if (word !== "MORE") return;
       this.rounds.set(sid, rounds + 1);
-      await this.oc.synthetic(sid, "continue", "lucid: auto round");
+      await this.release(sid);
     } catch (err) {
       this.log(`auto continue failed: ${err.message}`);
     } finally {
@@ -202,6 +301,7 @@ export class Lucid {
       workspaceWin: toWindowsPath(this.prefs.workspace),
       model: this.prefs.model || null,
       stopAfterRound: this.prefs.stopAfterRound !== false,
+      resume: Boolean(this.current && this.resume.has(this.current)),
       sessions: mine,
       current: this.current,
       rows,
@@ -227,13 +327,15 @@ export class Lucid {
   async prompt(text) {
     if (!this.current) await this.createSession(null);
     this.rounds.set(this.current, 0);
+    this.resume.delete(this.current);
     await this.oc.prompt(this.current, text);
   }
 
   async next() {
-    if (!this.current) return;
-    this.rounds.set(this.current, (this.rounds.get(this.current) || 0) + 1);
-    await this.oc.synthetic(this.current, "continue", "lucid: next round");
+    const sid = this.current;
+    if (!sid) return;
+    this.rounds.set(sid, (this.rounds.get(sid) || 0) + 1);
+    await this.release(sid);
   }
 
   async stop() {

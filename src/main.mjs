@@ -40,6 +40,10 @@ await lucid.boot();
 
 const port = Number(arg("port", process.env.LUCID_PORT || 4281));
 const server = listen(lucid, port);
+server.on("error", (err) => {
+  log(`cannot listen on ${port}: ${err.message}`);
+  process.exit(1);
+});
 log(`ui on http://127.0.0.1:${port}  workspace ${prefs.workspace}  (${prefs.distro})`);
 
 let closing = false;
